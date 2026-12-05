@@ -19,11 +19,7 @@ use futures_lite::{stream, FutureExt as _, Stream, StreamExt as _};
 #[cfg(feature = "accent-color")]
 use std::env;
 use std::time::Duration;
-use zbus::{
-    proxy::SignalStream,
-    zvariant::{OwnedValue, Value},
-    Connection, Message, Proxy,
-};
+use zbus::{proxy::SignalStream, Connection, Message, OwnedVariant, Proxy, Variant};
 
 #[cfg(feature = "log")]
 fn log_dbus_connection_error(err: &zbus::Error) {
@@ -50,7 +46,11 @@ fn log_message_error(err: &zbus::Error) {
 fn log_message_error(_err: &zbus::Error) {}
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
-#[cfg(any(feature = "reduced-motion", feature = "accent-color", feature = "scrollbar-visibility"))]
+#[cfg(any(
+    feature = "reduced-motion",
+    feature = "accent-color",
+    feature = "scrollbar-visibility"
+))]
 const GNOME_INTERFACE: &str = "org.gnome.desktop.interface";
 #[cfg(feature = "double-click-interval")]
 const GNOME_PERIPHERALS_MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
@@ -159,7 +159,7 @@ async fn apply_message(
     message: Message,
 ) -> Result<(), zbus::Error> {
     let body = message.body();
-    let (namespace, key, value): (&str, &str, Value) = body.deserialize()?;
+    let (namespace, key, value): (&str, &str, Variant) = body.deserialize()?;
     match (namespace, key) {
         #[cfg(feature = "color-scheme")]
         (APPEARANCE, COLOR_SCHEME) if interest.is(Interest::ColorScheme) => {
@@ -279,20 +279,20 @@ async fn settings_proxy<'a>(connection: &Connection) -> zbus::Result<Proxy<'a>> 
     .await
 }
 
-async fn read_setting(proxy: &Proxy<'_>, namespace: &str, key: &str) -> Option<Value<'static>> {
+async fn read_setting(proxy: &Proxy<'_>, namespace: &str, key: &str) -> Option<Variant<'static>> {
     proxy
-        .call::<_, _, OwnedValue>("Read", &(namespace, key))
+        .call::<_, _, OwnedVariant>("Read", &(namespace, key))
         .await
         .ok()
-        .map(Value::from)
+        .map(Variant::from)
         .map(flatten_value)
 }
 
 // `Read` returns a variant inside a variant *sigh*.
 // In theory there's `ReadOne` which fixes this but I
 // haven't checked how ubiquitously it is available.
-fn flatten_value(value: Value<'_>) -> Value<'_> {
-    if let Value::Value(inner) = value {
+fn flatten_value(value: Variant<'_>) -> Variant<'_> {
+    if let Variant::Variant(inner) = value {
         *inner
     } else {
         value
@@ -328,7 +328,7 @@ fn signal_filter(
 
 /// See <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html>.
 #[cfg(feature = "color-scheme")]
-fn parse_color_scheme(value: Value) -> ColorScheme {
+fn parse_color_scheme(value: Variant) -> ColorScheme {
     match u32::try_from(value) {
         // > `1`: Prefer dark appearance
         Ok(1) => ColorScheme::Dark,
@@ -341,7 +341,7 @@ fn parse_color_scheme(value: Value) -> ColorScheme {
 }
 
 #[cfg(feature = "contrast")]
-fn parse_contrast(value: Value) -> Contrast {
+fn parse_contrast(value: Variant) -> Contrast {
     match u32::try_from(value) {
         // > `1`: Higher contrast
         Ok(1) => Contrast::More,
@@ -354,7 +354,7 @@ fn parse_contrast(value: Value) -> Contrast {
 // > Indicates the system’s preferred accent color as a tuple of RGB values in the sRGB color space,
 // > in the range [0,1]. Out-of-range RGB values should be treated as an unset accent color.
 #[cfg(feature = "accent-color")]
-fn parse_accent_color(value: Value) -> AccentColor {
+fn parse_accent_color(value: Variant) -> AccentColor {
     if let Ok((red, green, blue)) = value.downcast() {
         AccentColor(Some(Srgba {
             red,
@@ -371,7 +371,7 @@ fn parse_accent_color(value: Value) -> AccentColor {
 // This workaround can be removed once it goes EOL which is after May 2029 (technically longer with Ubuntu Pro,
 // but I don't particularly care about those users).
 #[cfg(feature = "accent-color")]
-fn parse_accent_color_from_yaru_theme(value: Value) -> AccentColor {
+fn parse_accent_color_from_yaru_theme(value: Variant) -> AccentColor {
     let Ok(theme): Result<&str, _> = value.downcast_ref() else {
         return AccentColor(None);
     };
@@ -408,7 +408,7 @@ fn srgba_from_u32_rgb(value: u32) -> Srgba {
 }
 
 #[cfg(feature = "reduced-motion")]
-fn parse_reduced_motion(value: Value) -> ReducedMotion {
+fn parse_reduced_motion(value: Variant) -> ReducedMotion {
     match u32::try_from(value) {
         // > `1`: Reduced motion
         Ok(1) => ReducedMotion::Reduce,
@@ -419,7 +419,7 @@ fn parse_reduced_motion(value: Value) -> ReducedMotion {
 }
 
 #[cfg(feature = "reduced-motion")]
-fn parse_enable_animation(value: Value) -> ReducedMotion {
+fn parse_enable_animation(value: Variant) -> ReducedMotion {
     match bool::try_from(value) {
         Ok(false) => ReducedMotion::Reduce,
         Ok(true) | Err(_) => ReducedMotion::NoPreference,
@@ -429,7 +429,7 @@ fn parse_enable_animation(value: Value) -> ReducedMotion {
 // Stored as integer (milliseconds):
 // <https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/blob/6ad9aaea4dc2929770f2fdf9112280aa5081b6de/schemas/org.gnome.desktop.peripherals.gschema.xml.in#L139>
 #[cfg(feature = "double-click-interval")]
-fn parse_double_click(value: Value) -> DoubleClickInterval {
+fn parse_double_click(value: Variant) -> DoubleClickInterval {
     // We can't directly convert value to u64 because the underlying value is an i32.
     let value = i32::try_from(value)
         .ok()
@@ -441,7 +441,7 @@ fn parse_double_click(value: Value) -> DoubleClickInterval {
 // Stored as a boolean:
 // <https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/blob/6ad9aaea4dc2929770f2fdf9112280aa5081b6de/schemas/org.gnome.desktop.interface.gschema.xml.in#L261>
 #[cfg(feature = "scrollbar-visibility")]
-fn parse_overlay_scrolling(value: Value) -> ScrollbarVisibility {
+fn parse_overlay_scrolling(value: Variant) -> ScrollbarVisibility {
     match bool::try_from(value) {
         Ok(false) => ScrollbarVisibility::Always,
         Ok(true) => ScrollbarVisibility::Auto,
